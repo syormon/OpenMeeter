@@ -230,7 +230,6 @@ pub fn window(
                         }
                     }
                     let manual = focused && ui.input_mut(|i| i.consume_key(egui::Modifiers::CTRL, egui::Key::Space));
-                    static HOOK: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false); let manual = manual || (std::env::var("OM_SHOT").is_ok() && { if !HOOK.swap(true, std::sync::atomic::Ordering::Relaxed) { let at = state.text.find("mic.").map_or(0, |i| i + 6); let c = state.text[..at].chars().count(); let mut st = egui::TextEdit::load_state(ui.ctx(), editor_id).unwrap_or_default(); st.cursor.set_char_range(Some(CCursorRange::one(CCursor::new(c)))); egui::TextEdit::store_state(ui.ctx(), editor_id, st); ui.ctx().memory_mut(|m| m.request_focus(editor_id)); } state.popup.is_none() }); // TEMP-SHOT
                     let mut reopen = false;
                     if accept
                         && let Some(selected) = state.popup
@@ -262,14 +261,13 @@ pub fn window(
                                 .show(ui)
                         })
                         .inner;
-                    let focused = output.response.has_focus() || std::env::var("OM_SHOT").is_ok(); // TEMP-SHOT
+                    let focused = output.response.has_focus();
                     if focused && ui.input_mut(|i| i.consume_key(egui::Modifiers::COMMAND, egui::Key::S)) {
                         state.save(folder);
                     }
 
                     // The cursor, when there's no selection.
                     let cursor = output.cursor_range.filter(|r| r.primary.index == r.secondary.index).map(|r| r.primary.index.0);
-                    let cursor = cursor.or_else(|| std::env::var("OM_SHOT").ok().and_then(|_| state.text.find("mic.").map(|i| state.text[..i + 6].chars().count()))); // TEMP-SHOT
                     let cursor_byte = cursor.map(|c| byte_index(&state.text, c));
                     let completion = cursor_byte.filter(|_| focused).and_then(|c| complete::complete(&state.text, c, &names));
                     let typed = output.response.changed();

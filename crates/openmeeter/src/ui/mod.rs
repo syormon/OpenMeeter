@@ -50,6 +50,9 @@ const STATS_HEARTBEAT: Duration = Duration::from_secs(600);
 /// while a device keeps failing (e.g. held in exclusive mode by another app).
 const RESTART_CHECK_MIN: Duration = Duration::from_secs(2);
 const RESTART_CHECK_MAX: Duration = Duration::from_secs(30);
+/// How often `logic` runs when nothing else wakes it (the window hidden, covered,
+/// or without a display). Faster than the restart checks it has to keep running.
+const BACKGROUND_TICK: Duration = Duration::from_secs(1);
 
 /// What outlives a window: the audio engine and the settings. If the GPU is lost
 /// (a KVM switch or unplugged monitors can do that) egui can't carry on drawing
@@ -443,7 +446,6 @@ impl App {
         app.refresh_devices();
         app.migrate_virtual_bindings();
         app.apply();
-        if std::env::var("OM_SHOT").is_ok() { let f = scripts_folder(&app.config_path); app.scripts_ui.show(&f, Some("mic-to-b1")); } // TEMP-SHOT
         app
     }
 
@@ -1217,15 +1219,18 @@ impl eframe::App for App {
         // Hotkeys and the clips they load must work while the window is hidden.
         self.poll_hotkeys(ctx);
         self.tick_fades(ctx);
+        self.auto_restart();
         self.log_engine_stats();
         self.recorder.poll(&mut *self.backend, &self.config.mixer.recorder);
         if self.recorder.is_loading() {
             ctx.request_repaint_after(Duration::from_millis(50));
         }
+        // While the window counts as hidden `ui` doesn't run, so nothing else books
+        // the next call, and the audio would stay down until a click woke the window.
+        ctx.request_repaint_after(BACKGROUND_TICK);
     }
 
     fn ui(&mut self, ui: &mut Ui, _frame: &mut eframe::Frame) {
-        self.auto_restart();
         let before = self.config.mixer.clone();
         let settings_before = self.config.settings.clone();
         self.menu_windows(ui.ctx());
