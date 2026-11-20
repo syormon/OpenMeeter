@@ -55,23 +55,34 @@ pub fn window(ctx: &egui::Context, state: &mut State, list: &mut Vec<Macro>, inf
         .default_pos(ctx.content_rect().center())
         .constrain(true)
         .show(ctx, |ui| {
-            ui.set_width(940.0);
+            ui.set_width(990.0);
             if let Some(why) = info.unavailable {
                 ui.label(RichText::new(format!("Global hotkeys are unavailable: {why}. Run buttons still work.")).color(theme::colors().orange));
                 ui.add_space(4.0);
             }
             ui.label(
-                RichText::new("Hotkeys work in any app, even with OpenMeeter hidden. Click a hotkey box, then press the combo (Esc cancels).")
+                RichText::new("Hotkeys work in any app, even with OpenMeeter hidden. Click a hotkey box, then press the combo (Esc cancels). The arrows on the left reorder them.")
                     .color(theme::colors().text_dim),
             );
             ui.add_space(6.0);
             let mut delete = None;
-            egui::Grid::new("macros").num_columns(6).spacing([8.0, 6.0]).show(ui, |ui| {
-                for header in ["Name", "Hotkey", "Action", "", "", ""] {
+            let mut moved = None;
+            let count = list.len();
+            egui::Grid::new("macros").num_columns(7).spacing([8.0, 6.0]).show(ui, |ui| {
+                for header in ["", "Name", "Hotkey", "Action", "", "", ""] {
                     ui.label(RichText::new(header).color(theme::colors().text_faint));
                 }
                 ui.end_row();
                 for (i, m) in list.iter_mut().enumerate() {
+                    ui.horizontal(|ui| {
+                        ui.spacing_mut().item_spacing.x = 2.0;
+                        if arrow_button(ui, true, i > 0).on_hover_text("Move up").clicked() {
+                            moved = Some((i, i - 1));
+                        }
+                        if arrow_button(ui, false, i + 1 < count).on_hover_text("Move down").clicked() {
+                            moved = Some((i, i + 1));
+                        }
+                    });
                     ui.add_sized([150.0, 20.0], egui::TextEdit::singleline(&mut m.name));
                     hotkey_cell(ui, state, m, i);
                     if let Some(script) = action_cell(ui, m, i, info) {
@@ -90,6 +101,11 @@ pub fn window(ctx: &egui::Context, state: &mut State, list: &mut Vec<Macro>, inf
                     ui.end_row();
                 }
             });
+            if let Some((from, to)) = moved {
+                list.swap(from, to);
+                // A hotkey being captured stays with its macro.
+                state.capturing = state.capturing.map(|c| if c == from { to } else if c == to { from } else { c });
+            }
             if let Some(i) = delete {
                 list.remove(i);
                 state.capturing = None;
@@ -240,4 +256,17 @@ fn file_button(ui: &mut Ui, path: &mut Option<PathBuf>, title: &str, filters: &[
             *path = Some(picked);
         }
     }
+}
+
+/// A small button with an up or down arrow, drawn rather than typed: egui's
+/// fonts have no arrow glyphs.
+fn arrow_button(ui: &mut Ui, up: bool, enabled: bool) -> egui::Response {
+    let response = ui.add_enabled(enabled, egui::Button::new("").min_size(egui::vec2(18.0, 18.0)));
+    let color = ui.style().interact(&response).fg_stroke.color;
+    let color = if enabled { color } else { color.gamma_multiply(0.4) };
+    let c = response.rect.center();
+    let (tip, base) = if up { (-3.5, 3.0) } else { (3.5, -3.0) };
+    let points = vec![c + egui::vec2(0.0, tip), c + egui::vec2(-4.5, base), c + egui::vec2(4.5, base)];
+    ui.painter().add(egui::Shape::convex_polygon(points, color, Stroke::NONE));
+    response
 }

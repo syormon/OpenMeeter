@@ -1,6 +1,7 @@
 //! Voicemeeter-style skin: a fixed design grid, scaled to fit the window.
 
 mod ballistics;
+mod code_theme;
 mod macros;
 mod menu;
 mod panels;
@@ -1068,6 +1069,7 @@ impl App {
             }
             RecorderAction::Rewind => self.recorder.skip(false),
             RecorderAction::Forward => self.recorder.skip(true),
+            RecorderAction::Seek(seconds) => self.recorder.goto(seconds),
             RecorderAction::PlayPause => self.recorder.play_pause(),
             RecorderAction::Stop => self.recorder.stop(backend),
             RecorderAction::Record => self.recorder.toggle_record(backend, settings, &labels),

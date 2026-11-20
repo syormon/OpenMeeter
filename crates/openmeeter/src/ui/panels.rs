@@ -388,6 +388,8 @@ pub enum RecorderAction {
     ChooseFolder,
     OpenFolder,
     OpenOptions,
+    /// Jump playback to this many seconds in.
+    Seek(f64),
 }
 
 /// Cassette-style recorder, as in Voicemeeter Banana. Click the screen to load a
@@ -440,6 +442,11 @@ pub fn recorder(
     if display.playing || display.recording {
         ui.ctx().request_repaint();
     }
+    if let Some((position, length)) = display.progress
+        && let Some(seconds) = seek_bar(ui, tape, position, length)
+    {
+        action = Some(RecorderAction::Seek(seconds));
+    }
 
     // Transport.
     let buttons = [
@@ -490,6 +497,33 @@ pub fn recorder(
     }
 
     action
+}
+
+/// How far into the loaded file playback is, along the bottom of the tape window.
+/// Click or drag to jump; hovering shows the time under the pointer. Returns the
+/// time to jump to.
+fn seek_bar(ui: &mut Ui, tape: Rect, position: f64, length: f64) -> Option<f64> {
+    let track = Rect::from_min_max(pos2(tape.left() + 10.0, tape.bottom() - 9.0), pos2(tape.right() - 10.0, tape.bottom() - 5.0));
+    // Taller than the track, so it's easy to hit.
+    let hit = track.expand2(vec2(4.0, 5.0));
+    let resp = ui.interact(hit, Id::new("rec-seek"), Sense::click_and_drag());
+    let at = |x: f32| f64::from(((x - track.left()) / track.width()).clamp(0.0, 1.0)) * length;
+    let seek = resp.interact_pointer_pos().filter(|_| resp.clicked() || resp.dragged()).map(|p| at(p.x));
+
+    let p = ui.painter();
+    let shown = seek.unwrap_or(position).clamp(0.0, length);
+    let filled_x = track.left() + track.width() * (shown / length.max(f64::EPSILON)) as f32;
+    let colors = theme::colors();
+    p.rect_filled(track, 2.0, colors.recorder_body);
+    p.rect_filled(Rect::from_min_max(track.min, pos2(filled_x, track.bottom())), 2.0, colors.accent);
+    if resp.hovered() || resp.dragged() {
+        p.circle_filled(pos2(filled_x, track.center().y), 4.5, colors.accent);
+        if let Some(pointer) = resp.hover_pos() {
+            let time = crate::recorder::clock(at(pointer.x) as u64);
+            resp.on_hover_text_at_pointer(format!("Jump to {time}"));
+        }
+    }
+    seek
 }
 
 #[derive(Clone, Copy)]

@@ -3255,6 +3255,7 @@ dependencies = [
  "serde",
  "serde_json",
  "symphonia",
+ "syntect",
  "tray-icon",
  "windows-sys 0.61.2",
  "winit",

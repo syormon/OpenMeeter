@@ -11,6 +11,8 @@ directories = "6.0.0"
 eframe = "0.36.2"
 # Lua syntax highlighting in the macro script editor.
 egui_extras = { version = "0.36.2", default-features = false, features = ["syntect"] }
+# The editor's VS Code Dark Modern colours, as a syntect theme (the version egui_extras uses).
+syntect = { version = "5.3", default-features = false }
 env_logger = "0.11.11"
 global-hotkey = "0.8"
 hound = "3.5.1"

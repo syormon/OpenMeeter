@@ -43,6 +43,9 @@ pub struct Display {
     pub recording: bool,
     pub playing: bool,
     pub error: bool,
+    /// Playback position and length in seconds, when a file is loaded and
+    /// nothing is recording: drives the seek bar.
+    pub progress: Option<(f64, f64)>,
 }
 
 pub struct Recorder {
@@ -285,10 +288,11 @@ impl Recorder {
                 recording: true,
                 playing,
                 error: false,
+                progress: None,
             };
         }
         if let Some((name, _)) = &self.loading {
-            return Display { title: name.clone(), detail: "Loading...".into(), time: clock(0), recording: false, playing, error: false };
+            return Display { title: name.clone(), detail: "Loading...".into(), time: clock(0), recording: false, playing, error: false, progress: None };
         }
 
         let (pos, len) = self.player.as_ref().map_or((0, 0), |p| (p.position(), p.length()));
@@ -303,7 +307,8 @@ impl Recorder {
             detail = msg.clone();
             error = *is_error;
         }
-        Display { title, detail, time, recording: false, playing, error }
+        let progress = (len > 0).then(|| (pos as f64 / rate as f64, len as f64 / rate as f64));
+        Display { title, detail, time, recording: false, playing, error, progress }
     }
 }
 
@@ -318,7 +323,7 @@ fn file_name(path: &Path) -> String {
     path.file_name().map_or_else(|| path.display().to_string(), |n| n.to_string_lossy().into_owned())
 }
 
-fn clock(seconds: u64) -> String {
+pub fn clock(seconds: u64) -> String {
     format!("{:02}:{:02}", seconds / 60, seconds % 60)
 }
 

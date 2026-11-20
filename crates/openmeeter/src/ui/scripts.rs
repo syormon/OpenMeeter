@@ -6,9 +6,8 @@ use std::path::Path;
 
 use eframe::egui::text::{CCursor, CCursorRange};
 use eframe::egui::{self, Align2, RichText, Stroke};
-use egui_extras::syntax_highlighting::{self, CodeTheme};
 
-use super::theme;
+use super::{code_theme, theme};
 use crate::model::Mixer;
 use crate::script::complete::{self, Item, Kind, Names};
 use crate::script::params::{self, Host, Lookup, Value};
@@ -240,10 +239,8 @@ pub fn window(
                         reopen = insert_completion(ui.ctx(), editor_id, &mut state.text, completion.start, cursor, &item.insert);
                     }
 
-                    let code_theme = CodeTheme::from_style(ui.style());
                     let mut layouter = |ui: &egui::Ui, text: &dyn egui::TextBuffer, wrap_width: f32| {
-                        // Memoized by egui_extras, so this is cheap every frame.
-                        let mut job = syntax_highlighting::highlight(ui.ctx(), ui.style(), &code_theme, text.as_str(), "lua");
+                        let mut job = code_theme::highlight_lua(ui.ctx(), ui.style(), text.as_str());
                         job.wrap.max_width = wrap_width;
                         ui.fonts_mut(|fonts| fonts.layout_job(job))
                     };
@@ -254,6 +251,7 @@ pub fn window(
                             egui::TextEdit::multiline(&mut state.text)
                                 .id(editor_id)
                                 .code_editor()
+                                .background_color(code_theme::BACKGROUND)
                                 .desired_rows(13)
                                 .desired_width(f32::INFINITY)
                                 .lock_focus(true)
