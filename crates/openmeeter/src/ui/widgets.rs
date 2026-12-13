@@ -4,7 +4,7 @@
 use std::f32::consts::{FRAC_PI_2, PI};
 
 use eframe::egui::{
-    Align2, Color32, CornerRadius, Event, Id, Painter, Pos2, Rect, Response, Sense, Shape, Stroke, StrokeKind, Ui,
+    Align2, Color32, CornerRadius, Event, Id, Painter, PointerButton, Pos2, Rect, Response, Sense, Shape, Stroke, StrokeKind, Ui,
     epaint::TextShape, pos2, vec2,
 };
 
@@ -227,27 +227,46 @@ pub fn level_fraction(peak: f32) -> f32 {
 
 /// 2D pad with a square handle. Both axes 0..1, y pointing up.
 pub fn xy_pad(ui: &mut Ui, rect: Rect, id: Id, pos: &mut [f32; 2], default: [f32; 2]) -> Response {
+    let resp = pad_input(ui, rect, id, pos, default);
+    pad_frame(ui, rect);
+    let inner = rect.shrink(PAD_MARGIN);
+    let grid = Stroke::new(1.0, theme::colors().separator);
+    ui.painter().line_segment([inner.center_top(), inner.center_bottom()], grid);
+    ui.painter().line_segment([inner.left_center(), inner.right_center()], grid);
+    pad_handle(ui, rect, *pos);
+    resp
+}
+
+/// Space between a pad's edge and the area its handle moves in.
+pub const PAD_MARGIN: f32 = 10.0;
+
+/// Move `pos` (0..1 each way, from the bottom left) by clicking or dragging on a
+/// pad with the left button; double-click puts it back to `default`.
+pub fn pad_input(ui: &mut Ui, rect: Rect, id: Id, pos: &mut [f32; 2], default: [f32; 2]) -> Response {
     let resp = ui.interact(rect, id, Sense::click_and_drag());
-    let inner = rect.shrink(10.0);
-    if let Some(p) = resp.interact_pointer_pos().filter(|_| resp.dragged() || resp.clicked()) {
+    let inner = rect.shrink(PAD_MARGIN);
+    let moving = resp.dragged_by(PointerButton::Primary) || resp.clicked();
+    if let Some(p) = resp.interact_pointer_pos().filter(|_| moving) {
         pos[0] = ((p.x - inner.left()) / inner.width()).clamp(0.0, 1.0);
         pos[1] = ((inner.bottom() - p.y) / inner.height()).clamp(0.0, 1.0);
     }
     if resp.double_clicked() {
         *pos = default;
     }
+    resp
+}
 
+pub fn pad_frame(ui: &Ui, rect: Rect) {
     let painter = ui.painter();
     painter.rect_filled(rect, CornerRadius::same(6), theme::colors().panel);
     painter.rect_stroke(rect, CornerRadius::same(6), Stroke::new(1.0, theme::colors().panel_stroke), StrokeKind::Inside);
-    let grid = Stroke::new(1.0, theme::colors().separator);
-    painter.line_segment([pos2(rect.center().x, inner.top()), pos2(rect.center().x, inner.bottom())], grid);
-    painter.line_segment([pos2(inner.left(), rect.center().y), pos2(inner.right(), rect.center().y)], grid);
+}
 
+pub fn pad_handle(ui: &Ui, rect: Rect, pos: [f32; 2]) {
+    let inner = rect.shrink(PAD_MARGIN);
     let handle = pos2(inner.left() + pos[0] * inner.width(), inner.bottom() - pos[1] * inner.height());
     let handle_rect = Rect::from_center_size(handle, vec2(14.0, 14.0));
-    painter.rect_filled(handle_rect, CornerRadius::same(3), theme::colors().handle);
-    resp
+    ui.painter().rect_filled(handle_rect, CornerRadius::same(3), theme::colors().handle);
 }
 
 #[cfg(test)]

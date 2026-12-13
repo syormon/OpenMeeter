@@ -301,7 +301,10 @@ Strip[i].FadeTo = "(dB, ms)"              fade the fader to dB over ms
 Strip[i].FadeBy = {dB, ms}                fade by dB over ms (a {dB, ms} table works too)
 Strip[i].Label                            name (text)
 Strip[i].Comp  .Gate                      0 to 10 (hardware inputs)
-Strip[i].Pan_x -0.5..0.5  .Pan_y          pan pad / surround panner
+Strip[i].Pan_x -0.5..0.5  .Pan_y 0..1     left/right, near/far (hardware inputs)
+Strip[i].Color_x -0.5..0.5  .Color_y 0..1 tone low/high, brightness then echo (hardware)
+Strip[i].fx_x -0.5..0.5  .fx_y 0..1       chorus/flanger/wobble/robot, amount (hardware)
+Strip[i].Pitch.PitchValue                 voice pitch, -12 to +12 semitones (hardware)
 Strip[i].EQGain1 .EQGain2 .EQGain3        bass, mid, treble, -12 to +12 (virtual inputs)
 Strip[i].Karaoke                          0 (off) to 4
 

@@ -19,7 +19,10 @@ A Voicemeeter-style audio mixer for Windows and Linux. Windows requires `VB-Cabl
 - [ ] MIDI mapping, VBAN
 - [x] Linux backend: device enumeration, virtual inputs/buses created on demand, mixing engine,
       meters, recorder and player, feedback guard, unplug detection, real-time audio threads, tray icon
-- [ ] EQ/comp/gate/pan DSP
+- [x] Voice pitch per hardware input: -12 to +12 semitones, on the Intellipan pad's PITCH panel (`<` `>` switch panels)
+- [x] Position per hardware input: left/right and near/far, on the pad's POSITION panel
+- [x] Voice effects per hardware input: tone, brightness and echo (VOICE panel), chorus, flanger, wobble and robot (MODULATION panel)
+- [ ] EQ/comp/gate DSP, surround panner
 - [ ] Per-app routing
 
 ## Linux Quickstart

@@ -249,6 +249,12 @@ fn slot<'a>(host: &'a mut Host, p: &[P]) -> Result<Option<Slot<'a>>, String> {
                 }
                 [N("pan_y")] if virt => Some(Slot::Number { value: &mut strip.surround[1], min: -0.5, max: 0.5, offset: -0.5 }),
                 [N("pan_y")] => Some(Slot::Number { value: &mut strip.pan[1], min: 0.0, max: 1.0, offset: 0.0 }),
+                [N("color_x")] => Some(Slot::Number { value: &mut strip.color[0], min: -0.5, max: 0.5, offset: -0.5 }),
+                [N("color_y")] => Some(Slot::Number { value: &mut strip.color[1], min: 0.0, max: 1.0, offset: 0.0 }),
+                [N("fx_x")] => Some(Slot::Number { value: &mut strip.fx[0], min: -0.5, max: 0.5, offset: -0.5 }),
+                [N("fx_y")] => Some(Slot::Number { value: &mut strip.fx[1], min: 0.0, max: 1.0, offset: 0.0 }),
+                [N("pitch")] => None,
+                [N("pitch"), N("pitchvalue")] => Some(eq(&mut strip.pitch)),
                 [N(fade @ ("fadeto" | "fadeby"))] => Some(Slot::Fade { key: strip.key.clone(), current: strip.gain_db, relative: *fade == "fadeby" }),
                 [N(name)] => match bus_named(name) {
                     Some(item) => Some(Slot::Member { set: &mut strip.routes, item }),

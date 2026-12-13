@@ -275,6 +275,7 @@ mod tests {
             mute: false,
             mono: false,
             reverse: false,
+            effects: Default::default(),
             delay_ms: 0.0,
             exclusive: false,
         }

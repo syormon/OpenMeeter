@@ -39,6 +39,9 @@ use std::time::Duration;
 
 use rtrb::{Consumer, Producer, RingBuffer};
 
+use crate::effects::{Color, Effects, Modulation};
+use crate::pan::Panner;
+use crate::pitch::PitchShifter;
 use crate::resample::DriftResampler;
 use crate::{BackendError, ENGINE_CHANNELS, ENGINE_SAMPLE_RATE, GraphNode, Levels, PLAYER_KEY, Player, RecordingStream, Result, RoutingGraph, StreamInfo};
 
@@ -99,6 +102,42 @@ impl AtomicF32 {
     }
 }
 
+/// [`Effects`], field by field.
+#[derive(Default)]
+struct AtomicEffects {
+    pitch: AtomicF32,
+    tone: AtomicF32,
+    color: AtomicF32,
+    modulation: AtomicF32,
+    modulation_depth: AtomicF32,
+    pan: AtomicF32,
+    distance: AtomicF32,
+}
+
+impl AtomicEffects {
+    fn load(&self) -> Effects {
+        Effects {
+            pitch: self.pitch.load(),
+            tone: self.tone.load(),
+            color: self.color.load(),
+            modulation: self.modulation.load(),
+            modulation_depth: self.modulation_depth.load(),
+            pan: self.pan.load(),
+            distance: self.distance.load(),
+        }
+    }
+
+    fn store(&self, e: &Effects) {
+        self.pitch.store(e.pitch);
+        self.tone.store(e.tone);
+        self.color.store(e.color);
+        self.modulation.store(e.modulation);
+        self.modulation_depth.store(e.modulation_depth);
+        self.pan.store(e.pan);
+        self.distance.store(e.distance);
+    }
+}
+
 /// Live controls and meter output for one source or sink.
 #[derive(Default)]
 pub struct NodeParams {
@@ -106,6 +145,9 @@ pub struct NodeParams {
     mute: AtomicBool,
     mono: AtomicBool,
     reverse: AtomicBool,
+    /// Sources only: pitch, tone and modulation are applied before everything else,
+    /// position after the fader and mono.
+    effects: AtomicEffects,
     /// Sinks only: open the device exclusively. Fixed per engine run.
     exclusive: AtomicBool,
     /// Sinks only: output delay in frames (applied after the recording tap).
@@ -140,6 +182,10 @@ impl NodeParams {
         self.mute.store(mute, Ordering::Relaxed);
         self.mono.store(mono, Ordering::Relaxed);
         self.reverse.store(reverse, Ordering::Relaxed);
+    }
+
+    pub fn set_effects(&self, effects: &Effects) {
+        self.effects.store(effects);
     }
 
     pub fn set_delay_ms(&self, ms: f32) {
@@ -189,8 +235,13 @@ impl NodeParams {
         self.peaks.iter().map(|p| f32::from_bits(p.swap(0, Ordering::Relaxed))).collect()
     }
 
-    /// Apply gain/mute/mono/reverse to interleaved stereo samples in place and record peaks.
-    fn process(&self, buf: &mut [f32]) {
+    /// Apply gain/mute/mono/reverse (and position, given a panner) to interleaved
+    /// stereo samples in place and record peaks.
+    fn process(&self, buf: &mut [f32], mut panner: Option<&mut Panner>) {
+        if let Some(panner) = &mut panner {
+            let Effects { pan, distance, .. } = self.effects.load();
+            panner.aim(pan, distance);
+        }
         let gain = if self.mute.load(Ordering::Relaxed) { 0.0 } else { self.gain.load() };
         let mono = self.mono.load(Ordering::Relaxed);
         let reverse = self.reverse.load(Ordering::Relaxed);
@@ -202,6 +253,9 @@ impl NodeParams {
                 r = l;
             } else if reverse {
                 std::mem::swap(&mut l, &mut r);
+            }
+            if let Some(panner) = &mut panner {
+                [l, r] = panner.next([l, r]);
             }
             frame[0] = l;
             frame[1] = r;
@@ -293,6 +347,10 @@ impl StreamState {
 pub struct CaptureStream {
     index: usize,
     outs: Vec<Producer<f32>>,
+    pitch: PitchShifter,
+    color: Color,
+    modulation: Modulation,
+    panner: Panner,
     state: StreamState,
 }
 
@@ -320,8 +378,12 @@ impl CaptureStream {
     /// Hand captured interleaved stereo audio to the mix. Processes `buf` in place.
     pub fn push(&mut self, buf: &mut [f32]) {
         let node = &self.state.params.sources[self.index];
+        let effects = node.effects.load();
+        self.pitch.process(buf, effects.pitch);
+        self.color.process(buf, effects.tone, effects.color);
+        self.modulation.process(buf, effects.modulation, effects.modulation_depth);
         node.tap(buf);
-        node.process(buf);
+        node.process(buf, Some(&mut self.panner));
         for out in &mut self.outs {
             // All-or-nothing so rings always hold whole frames; a full ring
             // means that sink stalled, so dropping is the right call.
@@ -606,7 +668,7 @@ impl RenderStream {
         stats.swing_frames.store(swing as u32, Ordering::Relaxed);
         stats.max_block.store(block_max as u32, Ordering::Relaxed);
 
-        stats.process(mix);
+        stats.process(mix, None);
         stats.tap(mix);
         let delay = stats.delay_frames.load(Ordering::Relaxed) as usize;
         apply_delay(&mut self.delay_line, &mut self.delay_pos, delay, mix);
@@ -666,7 +728,15 @@ impl Engine {
                 SourceSpec::Unbound => {}
                 SourceSpec::Device(device) => {
                     let (io, device) = (io.clone(), device.clone());
-                    let stream = CaptureStream { index: s, outs, state: state(&ready_tx) };
+                    let stream = CaptureStream {
+                        index: s,
+                        outs,
+                        pitch: PitchShifter::new(),
+                        color: Color::default(),
+                        modulation: Modulation::default(),
+                        panner: Panner::default(),
+                        state: state(&ready_tx),
+                    };
                     let params = params.clone();
                     threads.push(spawn(format!("capture-{s}"), move || guarded(&params.sources[s], || io.capture(&device, stream))));
                     expected += 1;
@@ -764,7 +834,7 @@ fn feed_player(player: &Player, s: usize, params: &Params, mut outs: Vec<Produce
             continue;
         }
         let block = &mut buf[..frames * CHANNELS];
-        params.sources[s].process(block);
+        params.sources[s].process(block, None);
         for out in &mut outs {
             let _ = out.push_entire_slice(block);
         }
@@ -899,6 +969,7 @@ impl EngineHost {
         let Some(running) = &self.running else { return Ok(()) };
         for (node, p) in graph.sources.iter().zip(&running.params.sources) {
             p.set(node.gain_db, node.mute, node.mono, node.reverse);
+            p.set_effects(&node.effects);
         }
         for (node, p) in graph.sinks.iter().zip(&running.params.sinks) {
             p.set(node.gain_db, node.mute, node.mono, node.reverse);
@@ -1057,7 +1128,7 @@ mod tests {
         let p = NodeParams::default();
         p.set(-6.0206, false, false, false); // x0.5
         let mut buf = [1.0, -0.5, 0.2, 0.4];
-        p.process(&mut buf);
+        p.process(&mut buf, None);
         assert!((buf[0] - 0.5).abs() < 1e-4 && (buf[1] + 0.25).abs() < 1e-4);
         let peaks = p.take_peaks();
         assert!((peaks[0] - 0.5).abs() < 1e-4 && (peaks[1] - 0.25).abs() < 1e-4);
@@ -1065,12 +1136,12 @@ mod tests {
 
         p.set(0.0, false, true, false);
         let mut buf = [1.0, 0.0];
-        p.process(&mut buf);
+        p.process(&mut buf, None);
         assert_eq!(buf, [0.5, 0.5]);
 
         p.set(0.0, true, false, false);
         let mut buf = [1.0, 1.0];
-        p.process(&mut buf);
+        p.process(&mut buf, None);
         assert_eq!(buf, [0.0, 0.0]);
     }
 
@@ -1256,11 +1327,11 @@ mod tests {
         let p = NodeParams::default();
         p.set(0.0, false, false, true);
         let mut buf = [1.0, 0.25];
-        p.process(&mut buf);
+        p.process(&mut buf, None);
         assert_eq!(buf, [0.25, 1.0]);
         p.set(0.0, false, true, true);
         let mut buf = [1.0, 0.0];
-        p.process(&mut buf);
+        p.process(&mut buf, None);
         assert_eq!(buf, [0.5, 0.5], "mono wins");
     }
 
@@ -1326,6 +1397,7 @@ mod tests {
             mute: false,
             mono: false,
             reverse: false,
+            effects: Effects::default(),
             delay_ms: 0.0,
             exclusive: false,
         };
@@ -1341,8 +1413,41 @@ mod tests {
         assert!(!host.needs_start(&topology));
         std::thread::sleep(Duration::from_millis(300));
         assert_eq!(host.stream_info().len(), 2);
+        // The gain was set on a running stream; that step can overshoot, so let it pass.
+        host.levels();
+        std::thread::sleep(Duration::from_millis(100));
         let peaks = &host.levels()["A1"];
         assert!((peaks[0] - 0.25).abs() < 1e-3, "0.5 at -6 dB reaches the bus: {peaks:?}");
+
+        // Panned right: the left side goes quiet, the right keeps its level.
+        let mut panned = graph.clone();
+        panned.sources[0].effects.pan = 1.0;
+        panned.sources[0].mono = true;
+        host.set_controls(&panned).unwrap();
+        std::thread::sleep(Duration::from_millis(300));
+        host.levels();
+        std::thread::sleep(Duration::from_millis(100));
+        let peaks = &host.levels()["A1"];
+        assert!(peaks[0] < 0.01 && (peaks[1] - 0.25).abs() < 0.01, "panned right: {peaks:?}");
+
+        // Tone and modulation reach the audio too: the steady source is cut, then swings.
+        let cut = Effects { tone: 1.0, ..Default::default() };
+        let robot = Effects { modulation: 0.9, modulation_depth: 1.0, ..Default::default() };
+        for (effects, lowest, highest) in [(cut, 0.063, 0.063), (robot, -0.25, 0.25)] {
+            let mut changed = graph.clone();
+            changed.sources[0].effects = effects;
+            host.set_controls(&changed).unwrap();
+            std::thread::sleep(Duration::from_millis(400));
+            let before = rendered.lock().unwrap().len();
+            std::thread::sleep(Duration::from_millis(300));
+            let mut heard = rendered.lock().unwrap()[before..].to_vec();
+            // The fake devices' rough timing leaves odd gaps, so look at the bulk of it.
+            heard.retain(|x| x.abs() > 0.002);
+            heard.sort_by(f32::total_cmp);
+            let (low, high) = (heard[heard.len() / 20], heard[heard.len() * 19 / 20]);
+            assert!((low - lowest).abs() < 0.02 && (high - highest).abs() < 0.02, "{effects:?}: {low} to {high}");
+        }
+
         host.stop();
         assert!(rendered.lock().unwrap().iter().any(|&x| (x - 0.25).abs() < 1e-3));
     }

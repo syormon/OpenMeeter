@@ -159,8 +159,12 @@ const STRIP: &[(&str, &str)] = &[
     ("EQGain1", "bass, -12 to +12 dB (virtual inputs)"),
     ("EQGain2", "mid, -12 to +12 dB (virtual inputs)"),
     ("EQGain3", "treble, -12 to +12 dB (virtual inputs)"),
-    ("Pan_x", "pan left/right, -0.5 to 0.5"),
-    ("Pan_y", "pan pad up/down, 0 to 1 (virtual inputs: front/rear, -0.5 to 0.5)"),
+    ("Pan_x", "left to right, -0.5 to 0.5"),
+    ("Pan_y", "near to far, 0 to 1 (virtual inputs: front/rear, -0.5 to 0.5)"),
+    ("Color_x", "tone, low to high, -0.5 to 0.5 (hardware inputs)"),
+    ("Color_y", "0 to 1: brightness, then echo above 0.5 (hardware inputs)"),
+    ("fx_x", "modulation effect, -0.5 to 0.5: chorus, flanger, wobble, robot (hardware inputs)"),
+    ("fx_y", "modulation amount, 0 (off) to 1 (hardware inputs)"),
     ("FadeTo", "= \"(dB, ms)\" or {dB, ms}: fade the fader to dB over ms"),
     ("FadeBy", "= \"(dB, ms)\" or {dB, ms}: fade the fader by dB over ms"),
 ];
@@ -376,8 +380,12 @@ fn members(path: &str, names: &Names) -> Vec<Item> {
     match segs.as_slice() {
         ["strip", "#"] => {
             let mut items = params(STRIP);
+            items.push(item("Pitch", "Pitch.", "voice pitch: Pitch.PitchValue", Kind::Group));
             items.extend(bus_buttons("send to"));
             items
+        }
+        ["strip", "#", "pitch"] => {
+            vec![item("PitchValue", "PitchValue", "voice pitch in semitones, -12 to +12, 0 = off (hardware inputs)", Kind::Parameter)]
         }
         ["bus", "#"] => {
             let mut items = params(BUS);
@@ -547,7 +555,7 @@ mod tests {
                 }
             }
         };
-        for object in ["Strip[0]", "Strip[4]", "Bus[0]", "Bus[0].EQ", "Bus[0].mode", "Command", "Command.Button[0]", "Recorder", "Recorder.mode"] {
+        for object in ["Strip[0]", "Strip[0].Pitch", "Strip[4]", "Bus[0]", "Bus[0].EQ", "Bus[0].mode", "Command", "Command.Button[0]", "Recorder", "Recorder.mode"] {
             check(&mut host, object);
         }
     }

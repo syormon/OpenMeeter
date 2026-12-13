@@ -4,6 +4,7 @@
 use std::collections::BTreeSet;
 use std::path::PathBuf;
 
+use openmeeter_backend::effects::Effects;
 use openmeeter_backend::{DeviceId, GraphNode, PLAYER_KEY, RoutingGraph, VirtualDevice};
 use serde::{Deserialize, Serialize};
 
@@ -31,11 +32,22 @@ pub struct Strip {
     pub mono: bool,
 
     // Hardware strips: Intellipan pad and Comp/Gate knobs (0..10).
+    /// Which of the pad's panels is showing. They all stay in effect.
     #[serde(default)]
     pub pan_mode: PanMode,
-    /// Pad position, both axes 0..1; (0.5, 0.0) is centred at the bottom.
+    /// Position panel, both axes 0..1: left to right, and near to far. (0.5, 0.0)
+    /// is centred and near, which leaves the sound alone.
     #[serde(default = "centre_bottom")]
     pub pan: [f32; 2],
+    /// Voice panel: low to high tone, and brightness then echo going up. Modulation
+    /// panel: which effect, and how much. Like `pan`, (0.5, 0.0) leaves the sound alone.
+    #[serde(default = "centre_bottom")]
+    pub color: [f32; 2],
+    #[serde(default = "centre_bottom")]
+    pub fx: [f32; 2],
+    /// Pitch panel: voice pitch shift in semitones, 0 = off.
+    #[serde(default)]
+    pub pitch: f32,
     #[serde(default)]
     pub comp: f32,
     #[serde(default)]
@@ -59,6 +71,34 @@ pub struct Strip {
     pub karaoke: u8,
 }
 
+impl Strip {
+    /// What the Intellipan pad does to the sound. Only hardware strips have the pad.
+    pub fn effects(&self) -> Effects {
+        if self.kind != Kind::Hardware {
+            return Effects::default();
+        }
+        Effects {
+            pitch: self.pitch,
+            tone: self.color[0] * 2.0 - 1.0,
+            color: self.color[1],
+            modulation: self.fx[0],
+            modulation_depth: self.fx[1],
+            pan: self.pan[0] * 2.0 - 1.0,
+            distance: self.pan[1],
+        }
+    }
+
+    /// Whether one of the pad's panels is changing the sound.
+    pub fn panel_active(&self, panel: PanMode) -> bool {
+        match panel {
+            PanMode::Position => self.pan != centre_bottom(),
+            PanMode::Voice => self.color != centre_bottom(),
+            PanMode::Modulation => self.fx[1] > 0.0,
+            PanMode::Pitch => self.pitch != 0.0,
+        }
+    }
+}
+
 fn centre() -> [f32; 2] {
     [0.5, 0.5]
 }
@@ -72,21 +112,40 @@ pub const KARAOKE_MODES: u8 = 4;
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub enum PanMode {
     #[default]
+    Position,
+    // The aliases were modes of their own in older settings files.
+    #[serde(alias = "ColorPanel")]
     Voice,
-    ColorPanel,
+    #[serde(alias = "FxPanel")]
     Modulation,
-    FxPanel,
+    Pitch,
 }
 
 impl PanMode {
-    pub const ALL: [PanMode; 4] = [PanMode::Voice, PanMode::ColorPanel, PanMode::Modulation, PanMode::FxPanel];
+    pub const ALL: [PanMode; 4] = [PanMode::Position, PanMode::Voice, PanMode::Modulation, PanMode::Pitch];
+
+    /// The panel `steps` to the right (or left, if negative), wrapping around.
+    pub fn step(self, steps: isize) -> Self {
+        let i = Self::ALL.iter().position(|m| *m == self).unwrap_or(0) as isize;
+        Self::ALL[(i + steps).rem_euclid(Self::ALL.len() as isize) as usize]
+    }
 
     pub fn label(self) -> &'static str {
         match self {
+            PanMode::Position => "POSITION",
             PanMode::Voice => "VOICE",
-            PanMode::ColorPanel => "Color Panel",
             PanMode::Modulation => "MODULATION",
-            PanMode::FxPanel => "Fx Panel",
+            PanMode::Pitch => "PITCH",
+        }
+    }
+
+    /// The name at the top right of the pad.
+    pub fn panel(self) -> &'static str {
+        match self {
+            PanMode::Position => "3D Panel",
+            PanMode::Voice => "Color Panel",
+            PanMode::Modulation => "Fx Panel",
+            PanMode::Pitch => "Voice Panel",
         }
     }
 }
@@ -336,6 +395,9 @@ impl Mixer {
             mono: false,
             pan_mode: PanMode::default(),
             pan: centre_bottom(),
+            color: centre_bottom(),
+            fx: centre_bottom(),
+            pitch: 0.0,
             comp: 0.0,
             gate: 0.0,
             eq_treble: 0.0,
@@ -417,6 +479,7 @@ impl Mixer {
             mute: false,
             mono: false,
             reverse: false,
+            effects: Effects::default(),
             delay_ms: 0.0,
             exclusive: false,
         };
@@ -434,6 +497,7 @@ impl Mixer {
                 mute: s.mute || (any_solo && !s.solo),
                 mono: s.mono,
                 reverse: false,
+                effects: s.effects(),
                 delay_ms: 0.0,
                 exclusive: false,
             })
@@ -450,6 +514,7 @@ impl Mixer {
                 mute: b.mute,
                 mono: b.mono,
                 reverse: b.reverse,
+                effects: Effects::default(),
                 delay_ms: b.delay_ms.clamp(0.0, MAX_BUS_DELAY_MS),
                 exclusive: b.exclusive && b.kind == Kind::Hardware,
             })
@@ -509,6 +574,32 @@ mod tests {
         assert_eq!(m.layout(), Layout { hw_in: 1, virt_in: 4, hw_out: 5, virt_out: 3 }, "clamped to what the window lays out");
         let graph = m.to_graph();
         assert_eq!((graph.sources.len(), graph.sinks.len()), (5 + 1, 8), "the engine gets every strip plus the player");
+    }
+
+    #[test]
+    fn pan_panels_step_round_and_load_from_older_settings() {
+        assert_eq!(PanMode::Position.step(1), PanMode::Voice);
+        assert_eq!(PanMode::Pitch.step(1), PanMode::Position);
+        assert_eq!(PanMode::Position.step(-1), PanMode::Pitch);
+        for (saved, mode) in [("Voice", PanMode::Voice), ("ColorPanel", PanMode::Voice), ("FxPanel", PanMode::Modulation)] {
+            assert_eq!(serde_json::from_str::<PanMode>(&format!("\"{saved}\"")).unwrap(), mode);
+        }
+    }
+
+    #[test]
+    fn the_pad_reaches_hardware_strips_only() {
+        let mut m = Mixer::default();
+        let neutral = |e: &Effects| Effects { modulation: 0.0, ..*e } == Effects::default();
+        assert!(m.to_graph().sources.iter().all(|s| neutral(&s.effects)), "new strips are left alone");
+        assert!(PanMode::ALL.iter().all(|p| !m.strips[0].panel_active(*p)));
+        for s in &mut m.strips {
+            (s.pan, s.color, s.fx, s.pitch) = ([0.0, 0.25], [1.0, 0.5], [0.1, 0.75], 5.0);
+        }
+        assert!(PanMode::ALL.iter().all(|p| m.strips[0].panel_active(*p)));
+        let graph = m.to_graph();
+        let wanted = Effects { pitch: 5.0, tone: 1.0, color: 0.5, modulation: 0.1, modulation_depth: 0.75, pan: -1.0, distance: 0.25 };
+        assert!(graph.sources[..3].iter().all(|s| s.effects == wanted));
+        assert!(graph.sources[3..].iter().all(|s| s.effects == Effects::default()));
     }
 
     #[test]

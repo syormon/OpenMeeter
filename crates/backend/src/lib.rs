@@ -5,8 +5,11 @@
 //! links. On Windows it means configuring our own WASAPI mixing engine, with
 //! VB-Cable providing the virtual endpoints.
 
+pub mod effects;
 pub mod engine;
 mod mock;
+mod pan;
+pub mod pitch;
 mod player;
 mod resample;
 
@@ -116,6 +119,8 @@ pub struct GraphNode {
     pub mono: bool,
     /// Swap left and right (ignored when `mono` is set).
     pub reverse: bool,
+    /// Sources only: pitch, tone, modulation and position.
+    pub effects: effects::Effects,
     /// Output delay in milliseconds, e.g. to line speakers up with a stream.
     pub delay_ms: f32,
     /// Sinks only: open the device exclusively, bypassing the OS mixer (Windows

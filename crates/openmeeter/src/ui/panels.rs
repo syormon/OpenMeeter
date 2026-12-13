@@ -4,12 +4,14 @@
 use std::collections::HashMap;
 
 use eframe::egui::{Align2, Color32, Id, Popup, Pos2, Rect, Response, RichText, Sense, Stroke, StrokeKind, Ui, pos2, vec2};
+use openmeeter_backend::effects::{MODULATIONS, modulation_at};
+use openmeeter_backend::pitch::MAX_PITCH_SEMITONES;
 use openmeeter_backend::{DeviceId, DeviceInfo, Direction, driver_name};
 
 use super::ballistics::{Ballistics, MeterLevel};
 
 use super::theme;
-use super::widgets::{button, fader, knob, knob_value_color, meter, route_button, text, xy_pad};
+use super::widgets::{PAD_MARGIN, button, fader, knob, knob_value_color, meter, pad_frame, pad_handle, pad_input, route_button, text, xy_pad};
 use crate::model::{BusMode, KARAOKE_MODES, Kind, PanMode, RecorderSettings, Strip, default_strip_label};
 use crate::recorder::Display as RecorderDisplay;
 
@@ -231,16 +233,14 @@ pub fn hardware_strip(ui: &mut Ui, o: Pos2, x: f32, n: usize, strip: &mut Strip,
 
     // Intellipan.
     text(&p, o + vec2(x + HW_STRIP_W / 2.0, 114.0), Align2::CENTER_CENTER, "INTELLIPAN", 13.0, theme::colors().text_dim);
-    let pad = r(o, x + 7.0, 128.0, HW_STRIP_W - 14.0, 128.0);
-    xy_pad(ui, pad, Id::new(("pan", &strip.key)), &mut strip.pan, [0.5, 0.0]);
-    let mode_rect = r(o, x + 12.0, 131.0, 100.0, 16.0);
-    let mode = ui.interact(mode_rect, Id::new(("pan-mode", &strip.key)), Sense::click());
-    text(&p, mode_rect.left_center(), Align2::LEFT_CENTER, strip.pan_mode.label(), 11.0, theme::colors().text_dim);
-    Popup::menu(&mode.on_hover_text("Intellipan mode")).show(|ui| {
-        for m in PanMode::ALL {
-            ui.selectable_value(&mut strip.pan_mode, m, m.label());
+    for (label, left, steps) in [("<", 10.0, -1), (">", HW_STRIP_W - 30.0, 1)] {
+        let next = strip.pan_mode.step(steps);
+        let resp = button(ui, r(o, x + left, 105.0, 20.0, 18.0), Id::new(("pan-step", &strip.key, steps)), label, false, theme::colors().green);
+        if resp.on_hover_text(next.label()).clicked() {
+            strip.pan_mode = next;
         }
-    });
+    }
+    intellipan(ui, r(o, x + 7.0, 128.0, HW_STRIP_W - 14.0, 128.0), strip);
 
     // Comp / Audibility / Gate.
     text(&p, o + vec2(x + 10.0, 271.0), Align2::LEFT_CENTER, "Comp.", 11.0, theme::colors().text_dim);
@@ -260,6 +260,140 @@ pub fn hardware_strip(ui: &mut Ui, o: Pos2, x: f32, n: usize, strip: &mut Strip,
         strip.mono = !strip.mono;
     }
     solo_mute(ui, o, x + 106.0, 46.0, strip);
+}
+
+/// The Intellipan pad: one of four panels, each with its own setting. Right-click
+/// shows the next, as in Voicemeeter; the title opens a menu of them.
+fn intellipan(ui: &mut Ui, pad: Rect, strip: &mut Strip) {
+    let id = Id::new(("pan", &strip.key));
+    let mode = strip.pan_mode;
+    let resp = match mode {
+        PanMode::Position | PanMode::Voice => {
+            let pos = if mode == PanMode::Position { &mut strip.pan } else { &mut strip.color };
+            let before = *pos;
+            let resp = pad_input(ui, pad, id, pos, [0.5, 0.0]);
+            // A little room around the middle, so dead centre is easy to hit by hand.
+            if *pos != before && (pos[0] - 0.5).abs() < 0.03 {
+                pos[0] = 0.5;
+            }
+            resp
+        }
+        PanMode::Modulation => pad_input(ui, pad, id, &mut strip.fx, [0.5, 0.0]),
+        PanMode::Pitch => {
+            let height = pitch_to_pad(strip.pitch);
+            let mut pos = [0.5, height];
+            let resp = pad_input(ui, pad, id, &mut pos, [0.5, 0.5]);
+            if pos[1] != height {
+                strip.pitch = pad_to_pitch(pos[1]);
+            }
+            resp
+        }
+    };
+    pad_frame(ui, pad);
+
+    let p = ui.painter().with_clip_rect(pad);
+    let (dim, faint) = (theme::colors().text_dim, theme::colors().text_faint);
+    let grid = Stroke::new(1.0, theme::colors().separator);
+    let inner = pad.shrink(PAD_MARGIN);
+    let (cx, cy) = (pad.center().x, pad.center().y);
+    let bottom = inner.bottom();
+    let pos = match mode {
+        PanMode::Position => {
+            p.line_segment([pos2(cx, pad.top() + 22.0), pos2(cx, bottom)], grid);
+            for radius in [22.0, 60.0] {
+                let arc = (0..=32).map(|i| {
+                    let a = i as f32 / 32.0 * std::f32::consts::PI;
+                    pos2(cx + radius * a.cos(), bottom - radius * a.sin())
+                });
+                p.add(eframe::egui::Shape::line(arc.collect(), grid));
+            }
+            text(&p, pos2(cx - 48.0, bottom - 2.0), Align2::CENTER_CENTER, "L", 12.0, faint);
+            text(&p, pos2(cx + 48.0, bottom - 2.0), Align2::CENTER_CENTER, "R", 12.0, faint);
+            strip.pan
+        }
+        PanMode::Voice => {
+            p.line_segment([pos2(inner.left(), cy), pos2(inner.right(), cy)], grid);
+            p.line_segment([pos2(cx, cy), pos2(cx, bottom)], grid);
+            p.arrow(pos2(cx, pad.top() + 30.0), vec2(0.0, -8.0), grid);
+            text(&p, pos2(cx, pad.top() + 38.0), Align2::CENTER_CENTER, "fx echo", 10.0, dim);
+            text(&p, pos2(inner.left(), cy + 10.0), Align2::LEFT_CENTER, "brightness", 10.0, dim);
+            text(&p, pos2(inner.left(), bottom), Align2::LEFT_CENTER, "Lo", 11.0, faint);
+            text(&p, pos2(inner.right(), bottom), Align2::RIGHT_CENTER, "Hi", 11.0, faint);
+            strip.color
+        }
+        PanMode::Modulation => {
+            let share = inner.width() / MODULATIONS.len() as f32;
+            for i in 1..MODULATIONS.len() {
+                let gx = inner.left() + share * i as f32;
+                p.line_segment([pos2(gx, pad.top() + 22.0), pos2(gx, bottom)], grid);
+            }
+            for i in 0..3 {
+                let gy = pad.top() + 36.0 + i as f32 * 28.0;
+                p.line_segment([pos2(inner.left(), gy), pos2(inner.right(), gy)], grid);
+            }
+            let current = modulation_at(strip.fx[0]).0;
+            for (i, name) in MODULATIONS.iter().enumerate() {
+                let color = if i == current && strip.fx[1] > 0.0 { theme::colors().accent } else { faint };
+                let at = pos2(inner.left() + share * (i as f32 + 0.5), pad.top() + 28.0);
+                text(&p, at, Align2::CENTER_CENTER, name, 8.5, color);
+            }
+            strip.fx
+        }
+        PanMode::Pitch => {
+            p.line_segment([pos2(cx, pad.top() + 22.0), pos2(cx, bottom)], grid);
+            p.line_segment([pos2(inner.left(), cy), pos2(inner.right(), cy)], grid);
+            text(&p, pos2(inner.left(), pad.top() + 28.0), Align2::LEFT_CENTER, "High", 11.0, faint);
+            text(&p, pos2(inner.left(), bottom), Align2::LEFT_CENTER, "Low", 11.0, faint);
+            let (value, color) = if strip.pitch == 0.0 { ("off".into(), faint) } else { (format!("{:+.1}", strip.pitch), theme::colors().accent) };
+            text(&p, pos2(inner.right(), cy + 10.0), Align2::RIGHT_CENTER, &value, 12.0, color);
+            [0.5, pitch_to_pad(strip.pitch)]
+        }
+    };
+    pad_handle(ui, pad, pos);
+    // The other panels keep working while this one shows; don't leave them a mystery.
+    let others = PanMode::ALL.into_iter().filter(|m| *m != mode && strip.panel_active(*m));
+    let top = if mode == PanMode::Pitch { cy + 22.0 } else { cy + 10.0 };
+    for (i, other) in others.enumerate() {
+        let note = match other {
+            PanMode::Pitch => format!("pitch {:+.1}", strip.pitch),
+            PanMode::Modulation => MODULATIONS[modulation_at(strip.fx[0]).0].to_string(),
+            other => other.label().to_lowercase(),
+        };
+        text(&p, pos2(inner.right(), top + i as f32 * 11.0), Align2::RIGHT_CENTER, &note, 10.0, theme::colors().accent);
+    }
+
+    text(&p, pos2(pad.right() - 5.0, pad.top() + 11.0), Align2::RIGHT_CENTER, mode.panel(), 10.0, dim);
+    let title_rect = Rect::from_min_size(pad.min + vec2(5.0, 3.0), vec2(78.0, 16.0));
+    let title = ui.interact(title_rect, Id::new(("pan-mode", &strip.key)), Sense::click());
+    text(&p, title_rect.left_center(), Align2::LEFT_CENTER, mode.label(), 11.0, dim);
+    Popup::menu(&title.on_hover_text("Choose a panel")).show(|ui| {
+        for m in PanMode::ALL {
+            ui.selectable_value(&mut strip.pan_mode, m, m.label());
+        }
+    });
+
+    let hover = match mode {
+        PanMode::Pitch => "Drag up for a higher voice, down for a lower one (semitones). Double-click turns it off.",
+        PanMode::Position => "Drag left or right to pan, up to move further away (quieter and duller). Double-click puts it back.",
+        PanMode::Voice => {
+            "Drag left for a deeper tone or right for a thinner one; up adds brightness, then echo past the middle. Double-click turns it off."
+        }
+        PanMode::Modulation => "Each column is an effect, faster towards its right. Drag up for more of it. Double-click turns it off.",
+    };
+    if resp.on_hover_text(hover).secondary_clicked() {
+        strip.pan_mode = mode.step(1);
+    }
+}
+
+/// Height of the handle on the pitch panel: 0 semitones in the middle.
+fn pitch_to_pad(semitones: f32) -> f32 {
+    0.5 + semitones / (2.0 * MAX_PITCH_SEMITONES)
+}
+
+/// Tenths of a semitone, with a little room around the middle that means off.
+fn pad_to_pitch(y: f32) -> f32 {
+    let semitones = ((y - 0.5) * 2.0 * MAX_PITCH_SEMITONES * 10.0).round() / 10.0;
+    if semitones.abs() < 0.5 { 0.0 } else { semitones }
 }
 
 pub fn virtual_strip(ui: &mut Ui, o: Pos2, x: f32, j: usize, strip: &mut Strip, bus_keys: &[String], ctx: &Ctx) {
@@ -683,5 +817,15 @@ pub fn separators(ui: &Ui, o: Pos2, strip_edges: &[(f32, f32)], group_x: Option<
     }
     for x in group_x.into_iter().chain([right_x]) {
         p.line_segment([o + vec2(x, TITLE_H), o + vec2(x, DESIGN_H)], Stroke::new(3.0, theme::colors().divider));
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn pitch_pad_is_off_in_the_middle_and_an_octave_at_the_ends() {
+        assert_eq!([0.0, 0.5, 1.0].map(super::pad_to_pitch), [-12.0, 0.0, 12.0]);
+        assert_eq!(super::pad_to_pitch(0.515), 0.0, "easy to turn off by hand");
+        assert_eq!(super::pad_to_pitch(super::pitch_to_pad(-3.7)), -3.7);
     }
 }
